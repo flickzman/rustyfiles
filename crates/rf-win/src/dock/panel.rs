@@ -77,6 +77,15 @@ pub fn place_on_edge(glass: Rect, size: (f32, f32), scale: f32, side: Side, work
     }
 }
 
+/// The panel `rect` moved sideways to the middle of `work`, kept inside it. The Start panel on a bottom dock with "Start and search in
+/// the middle": Windows 11's Start opens in the middle of the screen, while the panel lined up with its island's left edge stood
+/// off to the left as soon as there were many apps beside Start (Discord, 2026-12-15).
+pub fn centred_in(rect: Rect, work: Rect) -> Rect {
+    let w = rect.width();
+    let left = (work.left + (work.width() - w) / 2).clamp(work.left, (work.right - w).max(work.left));
+    Rect::from_xywh(left, rect.top, w, rect.height())
+}
+
 /// A panel placed by [`place_on_edge`] moved inward until it also stands clear of the other islands in `others`. The side islands
 /// are shorter than the middle one and their bottoms are on one line. A wide panel lined up with a side island therefore reaches
 /// over the middle island while its foot is still below the middle island top. The two then overlap on screen (issue 2492). A panel
@@ -371,7 +380,7 @@ pub fn frame(elapsed_ms: u32, opening: bool, animate: bool) -> Frame {
 
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, HWND_TOPMOST, IsWindow, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SetWindowPos, ShowWindow};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, HWND_TOPMOST, IsWindow, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SetWindowPos, ShowWindow};
 
 /// Whether any mouse button is down right now.
 pub fn any_button_down() -> bool {
@@ -448,9 +457,18 @@ pub fn client_origin_in_window(hwnd: isize) -> (i32, i32) {
 /// 1.2.2; the close-then-open path was fixed by #1850). The re-place is not left to whether `GetDpiForWindow` reports a
 /// change: that answers for the window, and the toolkit's own scale is the one the layout follows.
 pub fn show_at(hwnd: isize, r: Rect) -> bool {
+    place_at(hwnd, r, Some(HWND_TOPMOST), SWP_NOACTIVATE | SWP_SHOWWINDOW)
+}
+
+/// Moves and sizes an existing panel without revealing or raising it.
+pub fn reposition(hwnd: isize, r: Rect) -> bool {
+    place_at(hwnd, r, None, SWP_NOACTIVATE | SWP_NOZORDER)
+}
+
+fn place_at(hwnd: isize, r: Rect, after: Option<HWND>, flags: SET_WINDOW_POS_FLAGS) -> bool {
     super::island::remember(hwnd, r);
     let h = HWND(hwnd as *mut _);
-    let set = |outer: Rect| unsafe { SetWindowPos(h, Some(HWND_TOPMOST), outer.left, outer.top, outer.width().max(1), outer.height().max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW).is_ok() };
+    let set = |outer: Rect| unsafe { SetWindowPos(h, after, outer.left, outer.top, outer.width().max(1), outer.height().max(1), flags).is_ok() };
     let placed = set(outer_for_client(r, frame_insets(hwnd)));
     if !placed {
         return false;
@@ -492,6 +510,19 @@ mod tests {
     /// A 1920x1080 monitor at 100 % with the 48 px Windows taskbar: the left island's glass is 330x48 at (12, 974).
     fn left_glass() -> Rect {
         Rect::from_xywh(12, 1032 - 10 - 48, 330, 48)
+    }
+
+    #[test]
+    fn a_centred_panel_stands_in_the_middle_of_the_work_area_and_never_leaves_it() {
+        let work = Rect::from_xywh(0, 0, 1920, 1040);
+        let at_the_left = Rect::from_xywh(200, 300, 642, 600);
+        let c = centred_in(at_the_left, work);
+        assert_eq!((c.left, c.top, c.width(), c.height()), ((1920 - 642) / 2, 300, 642, 600));
+        // a work area that does not start at 0 (a second monitor)
+        let second = Rect::from_xywh(1920, 0, 1280, 1000);
+        assert_eq!(centred_in(Rect::from_xywh(1930, 100, 642, 500), second).left, 1920 + (1280 - 642) / 2);
+        // wider than the room: it keeps its left edge on the work area
+        assert_eq!(centred_in(Rect::from_xywh(5, 0, 700, 100), Rect::from_xywh(0, 0, 600, 500)).left, 0);
     }
 
     #[test]

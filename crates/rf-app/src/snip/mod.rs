@@ -128,6 +128,43 @@ pub fn run_standalone(cx: &mut App) {
     ended(cx);
 }
 
+/// Win+Shift+S as a registered hotkey too, while the keyboard layer takes the Windows-key chords (no Explorer is the shell).
+///
+/// WHY: the layer's hook runs without administrator rights, and Windows does not give such a hook the keys pressed while a program
+/// running as administrator is in front (UIPI). With Explorer the shell that only meant Windows' own snipping tool answered; with no
+/// Explorer nothing did, and Win+Shift+S did nothing over an elevated window. A hotkey registered with Windows is answered whatever
+/// is in front. The two never both fire: when the hook sees the chord it swallows the S, and Windows never matches the hotkey.
+/// Registering waits for the hotkey thread's answer, so it is done off the interface thread.
+pub fn set_backup_hotkey(on: bool, cx: &mut App) {
+    static WANT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let want = if on { 2 } else { 1 };
+    if WANT.swap(want, std::sync::atomic::Ordering::Relaxed) == want {
+        return;
+    }
+    if on {
+        static ROUTED: std::sync::Once = std::sync::Once::new();
+        ROUTED.call_once(|| {
+            let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+            rf_win::hotkey::set_third_handler(move || {
+                let _ = tx.unbounded_send(());
+            });
+            cx.spawn(async move |cx| {
+                use futures::StreamExt;
+                while rx.next().await.is_some() {
+                    log::info!("win+shift+s: the registered hotkey answered (the keyboard hook did not see the chord)");
+                    cx.update(start);
+                }
+            })
+            .detach();
+        });
+    }
+    let _ = std::thread::Builder::new().name("snip-hotkey".into()).spawn(move || {
+        if let Err(e) = rf_win::hotkey::set_third(on.then_some("win-shift-s")) {
+            log::warn!("win+shift+s could not be registered as a hotkey: {e:?}");
+        }
+    });
+}
+
 /// Starts a snip after `wait` (the control centre's button: its panel is put away first, so that it is not in the picture).
 pub fn start_after(wait: Duration, cx: &mut App) {
     cx.spawn(async move |cx| {
@@ -263,7 +300,7 @@ fn begin(captured: Captured, cx: &mut App) {
         let (x, y, w, h) = crate::shell::cover::logical_bounds(m.rect, m.scale);
         let opts = hidden_popup(x, y, w, h, display_of(m, &infos, cx), WindowBackgroundAppearance::Opaque);
         let (st, image) = (state.clone(), sources[i].image.clone());
-        match cx.open_window(opts, move |_, cx| cx.new(|cx| OverlayView::new(i, st, image, cx))) {
+        match cx.open_window_sync(opts, move |_, cx| cx.new(|cx| OverlayView::new(i, st, image, cx))) {
             Ok(h) => {
                 if let Ok(hwnd) = h.update(cx, |_, window, _| crate::look::window::hwnd_of(window)) {
                     placed.push((hwnd, m.rect));
@@ -284,7 +321,7 @@ fn begin(captured: Captured, cx: &mut App) {
     let toolbar_hwnd_and_handle = {
         let opts = hidden_popup(bx, by, bw, bh, display_of(&monitors[on], &infos, cx), WindowBackgroundAppearance::Transparent);
         let st = state.clone();
-        match cx.open_window(opts, move |window, cx| cx.new(|cx| ToolbarView::new(st, window, cx))) {
+        match cx.open_window_sync(opts, move |window, cx| cx.new(|cx| ToolbarView::new(st, window, cx))) {
             Ok(h) => h.update(cx, |_, window, _| crate::look::window::hwnd_of(window)).ok().map(|hwnd| (hwnd, h)),
             Err(e) => {
                 log::warn!("snip: the toolbar could not be made: {e:#}");
@@ -405,7 +442,11 @@ pub fn cancel(cx: &mut App) {
 pub(crate) fn ui_font(cx: &App) -> gpui::SharedString {
     cx.try_global::<Settings>()
         .and_then(|s| s.font.clone())
-        .map(Into::into)
+        .map(|f| {
+            // (the built-in Inal Sans is loaded only where it is asked for; this process may not have applied the app's theme)
+            crate::ui_font::prepare(&f, cx);
+            f.into()
+        })
         .unwrap_or_else(|| gpui_kit::component::theme::Theme::global(cx).font_family.clone())
 }
 
@@ -457,7 +498,7 @@ fn open_notice(made: finish::Made, on: usize, monitors: &[Monitor], cx: &mut App
     let rect = plan::notice_rect(m, &work);
     let (x, y, w, h) = crate::shell::cover::logical_bounds(rect, m.scale);
     let opts = hidden_popup(x, y, w, h, display_of(m, &infos, cx), WindowBackgroundAppearance::Transparent);
-    let handle = match cx.open_window(opts, move |window, cx| cx.new(|cx| NoticeView::new(made, window, cx))) {
+    let handle = match cx.open_window_sync(opts, move |window, cx| cx.new(|cx| NoticeView::new(made, window, cx))) {
         Ok(h) => h,
         Err(e) => {
             log::warn!("snip: the notice could not be made: {e:#}");
