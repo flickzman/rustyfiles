@@ -619,6 +619,11 @@ fn open_panel(id: PanelId, cx: &mut App) {
         if id != PanelId::START {
             return;
         }
+        // Not over EXCLUSIVE full screen: the panel would take the keyboard, and Windows then minimizes the game (League of
+        // Legends vanished at every tap of the Windows key). The tap is eaten and nothing opens; borderless games still get Start.
+        if rf_win::dock::fullscreen::exclusive_d3d() {
+            return;
+        }
         host::peek_over_fullscreen(cx);
     } else if id == PanelId::START && host::is_peeking(cx) {
         // Start again while the moment of an earlier one still runs over the game: the moment starts again with it, else it ran out

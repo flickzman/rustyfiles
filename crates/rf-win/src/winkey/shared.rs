@@ -340,7 +340,8 @@ impl Shared {
     /// (it knows how to take the program out of full screen, and the host reports it only while Explorer is there to run that Alt+Tab,
     /// because as the shell Alt+Tab would otherwise show nothing at all). Over a borderless full-screen window our switcher opens.
     /// The Windows key does NOT stand down for a full-screen program: the user who chose our Start means it in a game too, and the
-    /// dock brings its Start panel up over the program (`dock::host::peek_over_fullscreen`).
+    /// dock brings its Start panel up over the program (`dock::host::peek_over_fullscreen`). Over EXCLUSIVE full screen the tap is
+    /// still taken but opens nothing (`dock::panel::open_panel`): a panel taking the keyboard there makes Windows minimize the game.
     pub fn standing_down(&self) -> bool {
         self.fullscreen.load(Ordering::Relaxed) || self.remote_in_front() || self.stale()
     }
