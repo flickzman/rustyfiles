@@ -188,7 +188,7 @@ mod com {
         folder: Option<String>,
         default_folder: Option<String>,
         file_name: String,
-        /// The app added its own controls: only the real dialog can show them.
+        /// The app added its own controls (other than check buttons, see `AddCheckButton`): only the real dialog can show them.
         customized: bool,
         sinks: Vec<(u32, IFileDialogEvents)>,
         /// The properties the app gave with SetProperties (a save dialog hands them back).
@@ -903,8 +903,12 @@ mod com {
         fn AddRadioButtonList(&self, id: u32) -> Result<()> {
             custom!(self, true, |c: IFileDialogCustomize| c.AddRadioButtonList(id))
         }
+        // WHY: a check button alone does not need Windows' dialog. Notepad++ adds "Append extension" to every Save As, and the
+        // whole dialog went to Windows for it. Windows' dialog keeps the check as the app set it, so the app reads that state
+        // back after a pick in rustyfiles; the picker adds the type's extension itself, which is what that check asks for.
         fn AddCheckButton(&self, id: u32, label: &PCWSTR, checked: WBOOL) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| c.AddCheckButton(id, *label, checked.as_bool()))
+            crate::log(&format!("custom: check button {:?} ({}), kept as the app set it", wstr(label), if checked.as_bool() { "on" } else { "off" }));
+            custom!(self, false, |c: IFileDialogCustomize| c.AddCheckButton(id, *label, checked.as_bool()))
         }
         fn AddEditBox(&self, id: u32, text: &PCWSTR) -> Result<()> {
             custom!(self, true, |c: IFileDialogCustomize| c.AddEditBox(id, *text))
@@ -1208,6 +1212,26 @@ mod com {
             assert_eq!(path, picked, "the app gets the path picked in rustyfiles, not its own default name");
             // outside Show, Windows' dialog answers (it has no window: an error, not a stale owner)
             let _ = unsafe { dialog.cast::<IOleWindow>().unwrap().GetWindow() };
+        }
+
+        /// Notepad++'s Save As adds one check button ("Append extension"): rustyfiles still answers, and the app reads the check as
+        /// it set it.
+        #[test]
+        fn a_save_dialog_with_only_a_check_button_is_answered_by_rustyfiles() {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            let dialog: IFileSaveDialog = Dialog::new(true).unwrap().into();
+            let custom: IFileDialogCustomize = dialog.cast().unwrap();
+            unsafe { custom.AddCheckButton(1, w!("Append extension"), true).unwrap() };
+            let temp = std::env::temp_dir();
+            let temp = temp.canonicalize().map(|p| std::path::PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"))).unwrap_or(temp);
+            let picked = temp.join("rf-dialog-check-test.txt").to_string_lossy().into_owned();
+            CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![picked.clone()], filter_index: 1, windows: false }));
+            unsafe { dialog.Show(None).unwrap() };
+            let got = unsafe { dialog.GetResult() }.ok().and_then(|i| item_path(&i));
+            assert_eq!(got, Some(picked));
+            assert!(unsafe { custom.GetCheckButtonState(1) }.unwrap().as_bool(), "the check stays as the app set it");
         }
 
         /// A Qt 6 app's sink: it keeps the folder only from OnFolderChanging, and reads it in OnFileOk (issue 1107).
