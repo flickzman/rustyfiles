@@ -435,7 +435,7 @@ impl FolderView {
                 Quick::new(L::Wrench, t!("Özellikler  (Alt+Enter)"), true, act(me, |v, _, cx| v.folder_properties(cx))).key('r'),
             ];
         }
-        vec![
+        let mut quick = vec![
             Quick::new(L::Scissors, t!("Kes  (Ctrl+X)"), true, act(me, |v, w, cx| v.copy_to_clipboard(Transfer::Move, w, cx))).key('t'),
             Quick::new(L::Copy, t!("Kopyala  (Ctrl+C)"), true, act(me, |v, w, cx| v.copy_to_clipboard(Transfer::Copy, w, cx))).key('c'),
             Quick::new(
@@ -449,7 +449,12 @@ impl FolderView {
             Quick::new(L::Share2, t!("Paylaş"), true, act(me, |v, w, cx| v.share(w, cx))),
             Quick::new(L::Trash, t!("Sil  (Del)"), true, act(me, |v, w, cx| v.delete_selected(false, w, cx))).key('d'),
             Quick::new(L::Wrench, t!("Özellikler  (Alt+Enter)"), true, act(me, |v, _, cx| v.properties(cx))).key('r'),
-        ]
+        ];
+        // (Share is Windows' share sheet: Linux has none, and the button did nothing there)
+        if cfg!(target_os = "linux") {
+            quick.retain(|q| q.icon != L::Share2);
+        }
+        quick
     }
 
     fn items_menu(&self, me: &Me, dir: &std::path::Path, items: &[PathBuf], cx: &mut Context<Self>) -> Menu {
@@ -503,7 +508,7 @@ impl FolderView {
         let mut open_row = None;
         if mp.open {
             open_row = Some(v.len());
-            v.push(Item::action(t!("Aç"), open_icon, act(me, |v, _, cx| v.open_selected(cx))).hint(crate::keymap_editor::menu_keys("Enter", cx)));
+            v.push(Item::action(t!("Aç"), open_icon, act(me, |v, _, cx| v.open_from_menu(cx))).hint(crate::keymap_editor::menu_keys("Enter", cx)));
         }
         // a shortcut's "Open file location" right under Open, as in Explorer (issue 317): its target's folder, with the target selected
         if items.len() == 1 && !in_archive && items[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
@@ -899,13 +904,14 @@ impl FolderView {
         if single_dir && mp.terminal && can_open_terminal(&target_dir) {
             v.push(Item::Separator);
             let d = target_dir.clone();
-            // "as administrator" is the row's side button, not a row of its own
-            let da = d.clone();
-            v.push(
-                Item::action(t!("Terminalde aç"), icon(L::SquareTerminal), move |_, _| open_terminal(d.clone()))
-                    .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+`", cx))
-                    .side(L::ShieldCheck, t!("Terminalde yönetici olarak aç"), true, move |_, _| open_terminal_admin(da.clone())),
-            );
+            v.push(with_admin_terminal(
+                Item::action(t!("Terminalde aç"), icon(L::SquareTerminal), {
+                    let d = d.clone();
+                    move |_, _| open_terminal(d.clone())
+                })
+                .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+`", cx)),
+                &d,
+            ));
         }
         if single_dir && can_open_terminal(&target_dir) && crate::addons::installed(INALTERM).is_some() {
             let d = target_dir.clone();
@@ -1029,13 +1035,14 @@ impl FolderView {
         // (the switch under Settings › Context menu takes it out of the background's menu too, issue 2335; the tab's menu keeps it)
         if mp.terminal && can_open_terminal(dir) {
             let d = dir.to_path_buf();
-            // "as administrator" is the row's side button, not a row of its own
-            let da = d.clone();
-            v.push(
-                Item::action(t!("Terminalde aç"), icon(L::SquareTerminal), move |_, _| open_terminal(d.clone()))
-                    .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+`", cx))
-                    .side(L::ShieldCheck, t!("Terminalde yönetici olarak aç"), true, move |_, _| open_terminal_admin(da.clone())),
-            );
+            v.push(with_admin_terminal(
+                Item::action(t!("Terminalde aç"), icon(L::SquareTerminal), {
+                    let d = d.clone();
+                    move |_, _| open_terminal(d.clone())
+                })
+                .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+`", cx)),
+                &d,
+            ));
             if crate::addons::installed(INALTERM).is_some() {
                 let d = dir.to_path_buf();
                 v.push(Item::action(t!("inalterm'de aç"), icon(L::SquareTerminal), move |_, _| open_in_inalterm(d.clone())));
@@ -1089,6 +1096,16 @@ impl FolderView {
     }
 }
 
+/// The "Open in terminal" row with "as administrator" as its side button, not a row of its own. Linux has no administrator
+/// terminal to open (`rf_linux::shell::open_terminal_admin` fails), so there the row stands alone.
+fn with_admin_terminal(row: Item, dir: &std::path::Path) -> Item {
+    if cfg!(target_os = "linux") {
+        return row;
+    }
+    let d = dir.to_path_buf();
+    row.side(L::ShieldCheck, t!("Terminalde yönetici olarak aç"), true, move |_, _| open_terminal_admin(d.clone()))
+}
+
 /// "Geri al: Silme", or plain "Geri al" when there is nothing to undo.
 /// Moves the rows added since `from` up to row `to`, and `to` past them.
 ///
@@ -1136,8 +1153,7 @@ fn sort_items(me: &Me, sort: rf_core::SortSpec, offers: crate::folder_view::sort
     let (prop_items, by_prop) = props;
     let by = |label: &str, k: SortKey| {
         Item::action(label.to_string(), MenuIcon::None, act(me, move |v, _, cx| {
-            let mut s = v.sort;
-            s.key = k;
+            let s = v.sort.with_key(k);
             v.set_sort_spec(s, cx)
         }))
         .checked(sort.key == k && !by_prop)
@@ -2198,6 +2214,17 @@ pub(crate) fn open_terminal_admin(d: PathBuf) {
     });
 }
 
+/// Whether a click on a terminal button opens the terminal as administrator: Ctrl+Shift held, as Ctrl+Shift+click runs a program
+/// elevated in Explorer (issue 4619). Linux has no administrator terminal to open (see `with_admin_terminal`), so there it never does.
+pub(crate) fn wants_admin_terminal(m: &Modifiers) -> bool {
+    !cfg!(target_os = "linux") && m.control && m.shift
+}
+
+/// A tab's terminal button: as administrator with Ctrl+Shift held ([`wants_admin_terminal`]), the plain terminal otherwise.
+pub(crate) fn open_terminal_on_click(d: PathBuf, m: &Modifiers) {
+    if wants_admin_terminal(m) { open_terminal_admin(d) } else { open_terminal(d) }
+}
+
 /// "<name> - Kısayol.lnk" next to each item (unique name), like Explorer's "Create shortcut".
 fn create_shortcuts(items: Vec<PathBuf>) {
     std::thread::spawn(move || {
@@ -2577,6 +2604,18 @@ mod terminal_tests {
         let args = super::inalterm_args(dir, "ru-RU", crate::settings::ThemePref::Black);
         let want: Vec<std::ffi::OsString> = ["--cwd", r"C:\Users\x\a folder", "--theme", "black", "--lang", "ru-RU"].iter().map(Into::into).collect();
         assert_eq!(args, want, "the folder stays one argument, spaces and all");
+    }
+
+    #[test]
+    fn only_ctrl_shift_click_opens_the_terminal_as_administrator() {
+        use gpui_kit::Modifiers;
+        let held = |control, shift, alt| Modifiers { control, shift, alt, ..Default::default() };
+        assert_eq!(super::wants_admin_terminal(&held(true, true, false)), !cfg!(target_os = "linux"));
+        assert_eq!(super::wants_admin_terminal(&held(true, true, true)), !cfg!(target_os = "linux"));
+        assert!(!super::wants_admin_terminal(&held(false, false, false)));
+        assert!(!super::wants_admin_terminal(&held(true, false, false)), "Ctrl alone");
+        assert!(!super::wants_admin_terminal(&held(false, true, false)), "Shift alone");
+        assert!(!super::wants_admin_terminal(&held(false, false, true)));
     }
 }
 
