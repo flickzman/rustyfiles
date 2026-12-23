@@ -14,11 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{Icon, IconName as L, tokens::icon};
+use rf_ui::input::{InputEvent, InputState};
+use gpui::*;
+use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
 
 use crate::image_cache::ImageCache;
@@ -1104,6 +1103,14 @@ fn recycle_bin_item(q: &str, lift: &impl Fn(&Target) -> i32) -> Option<Item> {
     Some(Item { score: s + lift(&target), title: title.to_string(), detail: t!("Klasör").to_string(), section: Section::Apps, target })
 }
 
+/// How well an app matches the folded query: by its display name, or a little lower by the file name of its program or a short
+/// name it is known by (`run_names.rs`).
+fn app_score(id: &str, name: &str, q: &str) -> Option<i32> {
+    let by_file = crate::run_names::app_file_stem(id).and_then(|stem| score(&stem, q));
+    let by_known = crate::run_names::known_names(id).iter().filter_map(|known| score(known, q)).max();
+    score_with(name, q, true).max(by_file.max(by_known).map(|s| s - FILE_NAME_MATCH))
+}
+
 /// The sources that need no file index and answer at once: installed apps, bookmarks (when asked for) and the web search, in that
 /// order. The dock's search shows these on every keystroke and the files when they arrive. `query` must not be blank.
 pub(crate) fn search_local(query: &str, engine: WebSearch, with_bookmarks: bool) -> Vec<Item> {
@@ -1117,9 +1124,7 @@ pub(crate) fn search_local(query: &str, engine: WebSearch, with_bookmarks: bool)
         .iter()
         .filter_map(|app| {
             let t = Target::App { id: app.id.clone(), name: app.name.clone() };
-            let by_name = score_with(&app.name, &q, true);
-            let by_file = crate::run_names::app_file_stem(&app.id).and_then(|stem| score(&stem, &q)).map(|s| s - FILE_NAME_MATCH);
-            let s = by_name.max(by_file)?;
+            let s = app_score(&app.id, &app.name, &q)?;
             Some(Item { score: s + lift(&t), title: app.name.clone(), detail: String::new(), section: Section::Apps, target: t })
         })
         .collect();
@@ -1127,7 +1132,7 @@ pub(crate) fn search_local(query: &str, engine: WebSearch, with_bookmarks: bool)
     // `services.msc`). Not offered when an app in the list is that very program (the app's own row stands for it).
     if let Some(exe) = crate::run_names::resolve(query.trim()) {
         let wanted = crate::run_names::stem_of(query.trim());
-        let an_app_is_it = listed.iter().any(|app| crate::run_names::app_file_stem(&app.id).is_some_and(|s| s == wanted));
+        let an_app_is_it = listed.iter().any(|app| crate::run_names::app_file_stem(&app.id).is_some_and(|s| s == wanted) || crate::run_names::known_names(&app.id).contains(&wanted.as_str()));
         if !an_app_is_it {
             let folder = exe.parent().map(|d| d.display().to_string()).unwrap_or_default();
             let t = Target::Path { path: exe.clone(), dir: false };
@@ -1959,13 +1964,13 @@ impl QuickSearch {
             .when(bar && img.is_none(), |d| d.rounded(px(8.)).bg(bar_look::tile(p)))
             .map(|d| match img {
                 Some(i) => d.child(img_el(i)).into_any_element(),
-                None => d.child(Icon::new(fallback).size(px(if bar { 16. } else { 20. })).text_color(p.text_secondary)).into_any_element(),
+                None => d.child(Icon::new(fallback).size(if bar { icon::MD } else { icon::XL }).text_color(p.text_secondary)).into_any_element(),
             })
     }
 }
 
 fn img_el(i: Arc<RenderImage>) -> impl IntoElement {
-    gpui_kit::img(i).size(px(28.)).object_fit(ObjectFit::Contain)
+    gpui::img(i).size(px(28.)).object_fit(ObjectFit::Contain)
 }
 
 /// How tall the result list may grow: the screen sets one limit and [`LIST_ROWS`] the other, and the
@@ -1989,8 +1994,8 @@ fn hypersearch_logo() -> Option<AnyElement> {
             .id("qs-brand")
             .flex_shrink_0()
             .opacity(0.85)
-            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("rustyfiles HyperSearch").build(w, cx))
-            .child(gpui_kit::img(img).size(px(20.)).object_fit(ObjectFit::Contain))
+            .tooltip(|_, cx| rf_ui::tooltip::label("rustyfiles HyperSearch", cx))
+            .child(gpui::img(img).size(px(20.)).object_fit(ObjectFit::Contain))
             .into_any_element(),
     )
 }
@@ -2106,8 +2111,8 @@ impl Render for QuickSearch {
                                 .rounded(theme::RADIUS_SM)
                                 .when(!sel, |d| d.opacity(0.).group_hover("qs-row", |s| s.opacity(1.)))
                                 .hover(|s| s.bg(p.hover))
-                                .child(Icon::new(L::X).size(px(12.)).text_color(p.text_secondary))
-                                .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Listeden kaldır (Shift+Delete)")).build(w, cx))
+                                .child(Icon::new(L::X).size(icon::XS).text_color(p.text_secondary))
+                                .tooltip(|_, cx| rf_ui::tooltip::label(t!("Listeden kaldır (Shift+Delete)"), cx))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -2166,7 +2171,7 @@ impl Render for QuickSearch {
         if !crate::settings::materials_available() || theme::cleartype_solid() || theme::black_popups() {
             tint.a = 1.;
         }
-        let fill = self.glass.as_ref().map_or(tint, |g| crate::glass_watch::panel_fill(p.dark, g.fallback()));
+        let fill = self.glass.as_ref().map_or(tint, |g| p.popup_fill(rf_ui::look::Popup::Glass, Some(g)));
         // the opening bar: the shape of this frame, for the height the window has by now
         let card_h = f32::from(vh) - 2. * margin;
         let shape = self.opening.and_then(|t| bar_look::opening(t.elapsed().as_secs_f32() * 1000., card_h));
@@ -2253,7 +2258,7 @@ impl Render for QuickSearch {
                                     } else if rf_win::osver::build() >= 22000 { f32::from(theme::RADIUS) } else { 0. };
                                     d.child(crate::seasonal::frost_corners(corner, 0., p.dark))
                                 })
-                                .when(!bar, |d| d.child(Icon::new(L::Search).size(px(20.)).text_color(p.text_secondary)))
+                                .when(!bar, |d| d.child(Icon::new(L::Search).size(icon::XL).text_color(p.text_secondary)))
                                 .when(bar, |d| {
                                     // the icon is the bar's handle: a drag moves the bar, a double click puts it back
                                     d.child(div().id("qs-handle").flex_shrink_0().cursor_grab().children(hypersearch_logo()).on_mouse_down(
@@ -2396,7 +2401,7 @@ mod tests {
     }
 
     // (not `super::*`: gpui's own `test` attribute would come with it)
-    use super::{Bookmark, Section, Target, WebSearch, direct_web_url, drag_path, fold, parse_bookmarks, recycle_bin_item, score, score_with, search, web_url};
+    use super::{Bookmark, Section, Target, WebSearch, app_score, direct_web_url, drag_path, fold, parse_bookmarks, recycle_bin_item, score, score_with, search, web_url};
 
     #[test]
     fn the_saved_list_of_apps_comes_back_as_it_was_and_a_broken_or_empty_one_is_no_list() {
@@ -2467,6 +2472,19 @@ mod tests {
         assert!(score("Notepad", "note pad").is_some());
         // the match must start at a word of the name
         assert_eq!(score("PhoneNotes", "one note"), None);
+    }
+
+    #[test]
+    fn remote_desktop_is_found_by_its_short_names_in_any_language() {
+        let id = "Microsoft.Windows.RemoteDesktop";
+        for name in ["Remote Desktop Connection", "Uzak Masaüstü Bağlantısı"] {
+            for q in ["rdp", "mstsc", "mst"] {
+                assert!(app_score(id, name, q).is_some(), "{name}: {q}");
+            }
+        }
+        assert_eq!(app_score("Microsoft.Windows.Explorer", "File Explorer", "rdp"), None);
+        // the display name still ranks above the program's name
+        assert!(app_score(r"{GUID}\cmd.exe", "cmd", "cmd") > app_score(r"{GUID}\cmd.exe", "Command Prompt", "cmd"));
     }
 
     #[test]
@@ -2761,7 +2779,7 @@ mod pick_tests {
     #[test]
     fn drag_starts_only_past_the_threshold() {
         use super::moved_past_drag_threshold;
-        use gpui_kit::{point, px};
+        use gpui::{point, px};
         let origin = point(px(100.), px(200.));
         assert!(!moved_past_drag_threshold(origin, origin));
         assert!(!moved_past_drag_threshold(origin, point(px(108.), px(200.))));
